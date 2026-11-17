@@ -17,7 +17,9 @@
     "desktop:installer": "wails build -nsis",
     "android:sync": "npm run build && cap sync android",
     "android:open": "cap open android",
-    "android:apk": "npm run build && cap sync android && cd android && gradlew.bat assembleDebug"
+    "android:apk": "npm run build && cap sync android && cd android && gradlew.bat assembleDebug",
+    "android:release": "npm run build && cap sync android && cd android && gradlew.bat assembleRelease",
+    "release:github": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/publish-github.ps1"
   },
   "dependencies": {
     "@capacitor/core": "^7.0.1",

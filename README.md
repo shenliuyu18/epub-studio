@@ -168,3 +168,31 @@ node tools/run-toc-test.mjs
 - 打开书只读入内存，**不会修改原文件**。
 - 导出走「另存为」对话框，文件名默认沿用原文件名。
 - 桌面端关闭窗口前若有未保存改动，会通过标题栏的橙点提示（不做强制拦截，避免误伤）。
+
+---
+
+## 八、发布与签名
+
+### 版本号位置
+- 桌面端：`wails.json` 的 `info.productVersion`（写进 exe 的资源信息）
+- 安卓端：`android/app/build.gradle` 的 `versionCode` / `versionName`
+
+### 安卓正式版签名
+发布密钥库是 `android/app/epub-studio-release.jks`，口令在 `android/keystore.properties`，两者都已加入 `.gitignore`。
+
+```bash
+cd android && gradlew.bat assembleRelease
+# 产物：android/app/build/outputs/apk/release/app-release.apk（已签名 + 已对齐）
+```
+
+没有 `keystore.properties` 时 release 构建不签名，方便别人克隆后直接调试。
+**密钥库丢失就再也发不出同一应用的更新包**，务必离线备份。
+
+### 发布到 GitHub
+
+```bash
+npm run release:github -- -Token ghp_xxx
+```
+
+等价于 `pwsh -File tools/publish-github.ps1 -Token <token>`。脚本依次完成：建仓库（已存在则复用）→ 推送 `main` 与 `v1.0.0` → 按 `release/RELEASE-NOTES.md` 建 Release → 上传 exe 与 apk。
+
