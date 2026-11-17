@@ -1,0 +1,29 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "epub-studio",
+  "outputfilename": "EPUB Studio",
+  "frontend:dir": ".",
+  "frontend:install": "npm install --no-audit --no-fund",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "author": {
+    "name": "EPUB Studio"
+  },
+  "info": {
+    "companyName": "EPUB Studio",
+    "productName": "EPUB Studio",
+    "productVersion": "1.0.0",
+    "copyright": "MIT License",
+    "comments": "跨平台 EPUB 编辑器：快速模式改文字，专业模式改代码"
+  },
+  "fileAssociations": [
+    {
+      "ext": "epub",
+      "name": "EPUB 电子书",
+      "description": "EPUB 电子书",
+      "iconName": "icon",
+      "role": "Editor"
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+node_modules/
+dist/
+dist-win/
+dist-win2/
+release/
+.vite/
+*.log
+
+# Wails 构建产物与自动生成的 JS 绑定
+build/bin/
+wailsjs/
+
+# Android
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+
+# 正式版签名（切勿提交）
+android/keystore.properties
+android/app/*.jks
+android/app/*.keystore
