@@ -1,5 +1,7 @@
 # EPUB Studio
 
+## 一、概述
+
 一个跨平台的 EPUB 编辑器：**桌面端（Windows，Wails）+ 安卓端（Capacitor）**，同一套前端代码、两种编辑模式。
 
 - **快速模式**：像写文档一样改正文。不碰代码，工具栏点按钮就能改标题、加粗、插图、调对齐，排版按书本身的 CSS 实时渲染。
@@ -10,32 +12,6 @@
 | 快速模式 | 专业模式 | 目录编辑 |
 | --- | --- | --- |
 | ![快速模式](docs/screenshot-quick.png) | ![专业模式](docs/screenshot-pro.png) | ![目录编辑](docs/screenshot-toc.png) |
-
----
-
-## 一、桌面壳为什么用 Wails
-
-桌面端早期版本用的是 Electron，现已整体换成 [Wails v2](https://github.com/wailsapp/wails)（Go + 系统 WebView2）：
-
-| | Electron | Wails（当前） |
-| --- | --- | --- |
-| 运行时 | 自带一份 Chromium + Node | 复用系统 WebView2 |
-| 产物体积 | 约 180 MB（解压后） | **12 MB 单文件 exe** |
-| 内存占用 | 较高 | 明显更低 |
-| 原生能力 | 通过 Node | 直接 Go（`os`、`encoding/base64`、Win32） |
-
-改造后的分层很清楚：**Go 负责所有 I/O 与原生窗口，前端只负责界面和 EPUB 逻辑**。
-
-| 能力 | 采用的开源项目 |
-| --- | --- |
-| 桌面壳（窗口、原生对话框、单实例、文件关联） | [Wails v2](https://github.com/wailsapp/wails) + Go |
-| EPUB 解包 / 打包（zip 读写，mimetype 必须首个且不压缩） | [JSZip](https://github.com/Stuk/jszip) |
-| 源码编辑器（高亮、行号、撤销栈） | [CodeMirror 6](https://github.com/codemirror/dev) |
-| 界面 | [React](https://github.com/facebook/react) |
-| 安卓壳（WebView、文件系统、分享） | [Capacitor](https://github.com/ionic-team/capacitor) |
-
-交互模型沿用 [Sigil](https://github.com/Sigil-Ebook/Sigil) 的双视图范式（Book View / Code View）：左侧结构树、中间编辑区、双模式切换、章节即 spine 项。
-没有直接 fork Sigil，因为它的 C++/Qt 代码无法复用到安卓；复用的是设计，代码是一套可跨端的 TypeScript。
 
 ---
 
@@ -168,31 +144,3 @@ node tools/run-toc-test.mjs
 - 打开书只读入内存，**不会修改原文件**。
 - 导出走「另存为」对话框，文件名默认沿用原文件名。
 - 桌面端关闭窗口前若有未保存改动，会通过标题栏的橙点提示（不做强制拦截，避免误伤）。
-
----
-
-## 八、发布与签名
-
-### 版本号位置
-- 桌面端：`wails.json` 的 `info.productVersion`（写进 exe 的资源信息）
-- 安卓端：`android/app/build.gradle` 的 `versionCode` / `versionName`
-
-### 安卓正式版签名
-发布密钥库是 `android/app/epub-studio-release.jks`，口令在 `android/keystore.properties`，两者都已加入 `.gitignore`。
-
-```bash
-cd android && gradlew.bat assembleRelease
-# 产物：android/app/build/outputs/apk/release/app-release.apk（已签名 + 已对齐）
-```
-
-没有 `keystore.properties` 时 release 构建不签名，方便别人克隆后直接调试。
-**密钥库丢失就再也发不出同一应用的更新包**，务必离线备份。
-
-### 发布到 GitHub
-
-```bash
-npm run release:github -- -Token ghp_xxx
-```
-
-等价于 `pwsh -File tools/publish-github.ps1 -Token <token>`。脚本依次完成：建仓库（已存在则复用）→ 推送 `main` 与 `v1.0.0` → 按 `release/RELEASE-NOTES.md` 建 Release → 上传 exe 与 apk。
-
