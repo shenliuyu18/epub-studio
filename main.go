@@ -27,8 +27,9 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
-		OnStartup:  app.startup,
-		OnDomReady: app.domReady,
+		OnStartup:     app.startup,
+		OnDomReady:    app.domReady,
+		OnBeforeClose: app.onBeforeClose,
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId:               "com.epubstudio.epub-studio",
 			OnSecondInstanceLaunch: app.secondInstance,

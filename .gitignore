@@ -6,6 +6,9 @@ release/
 .vite/
 *.log
 
+# 测试打包中间产物
+tools/.toc-test.mjs
+
 # Wails 构建产物与自动生成的 JS 绑定
 build/bin/
 wailsjs/

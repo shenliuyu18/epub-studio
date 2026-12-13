@@ -14,6 +14,8 @@ export interface OpenResult {
 export interface SaveResult {
   ok: boolean;
   message: string;
+  /** 桌面端保存成功后的绝对路径 */
+  path?: string;
 }
 
 /* ---------------- Wails 注入的类型 ---------------- */
@@ -27,6 +29,9 @@ interface WailsFilePayload {
 interface WailsBindings {
   OpenEpub(): Promise<WailsFilePayload | null>;
   SaveEpub(fileName: string, dataBase64: string): Promise<{ ok: boolean; path: string; message: string }>;
+  SaveEpubTo(path: string, dataBase64: string): Promise<{ ok: boolean; path: string; message: string }>;
+  SetDirty(dirty: boolean): Promise<void>;
+  QuitApp(): Promise<void>;
   TakePendingFile(): Promise<WailsFilePayload | null>;
   Platform(): Promise<string>;
 }
@@ -131,12 +136,26 @@ export async function openEpubFile(): Promise<OpenResult | null> {
   return { name: file.name, data };
 }
 
-export async function saveEpubFile(fileName: string, bytes: Uint8Array): Promise<SaveResult> {
+/**
+ * 保存 EPUB。
+ * - 传了 targetPath（桌面端原文件路径）就直接覆盖写回，不弹对话框
+ * - 不传则弹「另存为」；安卓走分享面板，浏览器走下载
+ */
+export async function saveEpubFile(
+  fileName: string,
+  bytes: Uint8Array,
+  targetPath?: string | null,
+): Promise<SaveResult> {
   const desktop = wailsApp();
   if (desktop) {
+    if (targetPath) {
+      const result = await desktop.SaveEpubTo(targetPath, bytesToBase64(bytes));
+      if (!result.ok) return { ok: false, message: result.message || '保存失败' };
+      return { ok: true, path: result.path, message: `已保存到 ${result.path}` };
+    }
     const result = await desktop.SaveEpub(fileName, bytesToBase64(bytes));
     if (!result.ok) return { ok: false, message: result.message || '保存失败' };
-    return { ok: true, message: `已保存到 ${result.path}` };
+    return { ok: true, path: result.path, message: `已保存到 ${result.path}` };
   }
 
   if (isNative()) {
@@ -226,6 +245,28 @@ export function windowToggleMaximise(): void {
 
 export function windowClose(): void {
   wailsRuntime()?.Quit();
+}
+
+/** 把未保存状态同步给 Go 侧，窗口关闭时可据此拦截 */
+export function setDirtyState(dirty: boolean): void {
+  void wailsApp()
+    ?.SetDirty(dirty)
+    ?.catch(() => {});
+}
+
+/** 用户确认丢弃改动后真正退出 */
+export function quitApp(): void {
+  const app = wailsApp();
+  if (app) {
+    void app.QuitApp().catch(() => {});
+    return;
+  }
+  window.close();
+}
+
+/** 桌面端点关闭按钮且有未保存改动时，Go 侧会拦下并广播这个事件 */
+export function onDesktopCloseRequest(cb: () => void): void {
+  wailsRuntime()?.EventsOn('app:close-request', () => cb());
 }
 
 export async function windowIsMaximised(): Promise<boolean> {

@@ -347,7 +347,13 @@ export function QuickEditor({ book, path, fragment, docKey, onChange, onNavigate
         />
       </div>
 
-      {showFind && <FindBar frame={frameRef} onDone={() => setShowFind(false)} />}
+      {showFind && (
+        <FindReplaceBar
+          frame={frameRef}
+          onCommit={commit}
+          onDone={() => setShowFind(false)}
+        />
+      )}
       {showLink && <LinkBar onCancel={() => setShowLink(false)} onApply={applyLink} />}
 
       <div className="chapter-bar">
@@ -360,6 +366,7 @@ export function QuickEditor({ book, path, fragment, docKey, onChange, onNavigate
             book.setChapterTitle(path, e.target.value);
             onChange();
           }}
+          onBlur={() => book.setChapterTitle(path, chapterTitle, true)}
         />
         <span className="meta-chip">{words.toLocaleString()} 字</span>
         <span className="meta-chip mono">{basename(path)}</span>
@@ -409,42 +416,221 @@ function LinkBar({ onApply, onCancel }: { onApply: (url: string) => void; onCanc
 }
 
 /** 简易查找条：在 iframe 内高亮并滚动到匹配处 */
-function FindBar({ frame, onDone }: { frame: React.RefObject<HTMLIFrameElement | null>; onDone: () => void }) {
+function FindReplaceBar({
+  frame,
+  onCommit,
+  onDone,
+}: {
+  frame: React.RefObject<HTMLIFrameElement | null>;
+  onCommit: () => void;
+  onDone: () => void;
+}) {
   const [query, setQuery] = useState('');
-  const [result, setResult] = useState('');
+  const [replacement, setReplacement] = useState('');
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [index, setIndex] = useState(0);
+  const [total, setTotal] = useState(0);
+  const [status, setStatus] = useState('');
+  const hitsRef = useRef<TextHit[]>([]);
+  const indexRef = useRef(0);
 
-  const search = () => {
-    const doc = frame.current?.contentDocument;
-    if (!doc || !query.trim()) return;
-    const win = frame.current?.contentWindow as (Window & { find?: (text: string) => boolean }) | undefined;
-    let found = false;
-    try {
-      found = !!win?.find?.(query.trim());
-    } catch {
-      found = false;
+  const docOf = () => frame.current?.contentDocument ?? null;
+
+  const selectHit = (doc: Document, hit: TextHit) => {
+    if (!doc.body.contains(hit.node)) return;
+    const range = doc.createRange();
+    range.setStart(hit.node, hit.start);
+    range.setEnd(hit.node, hit.end);
+    const selection = doc.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    (hit.node.parentElement || doc.body).scrollIntoView({ block: 'center' });
+  };
+
+  const sync = (nextQuery: string, select: boolean, cs = caseSensitive, reset = true) => {
+    const doc = docOf();
+    if (!doc) return;
+    if (!nextQuery.trim()) {
+      hitsRef.current = [];
+      indexRef.current = 0;
+      setTotal(0);
+      setIndex(0);
+      setStatus('');
+      return;
     }
-    setResult(found ? '' : '未找到');
+    const list = collectMatches(doc.body, nextQuery, cs);
+    hitsRef.current = list;
+    if (reset) indexRef.current = 0;
+    if (indexRef.current >= list.length) indexRef.current = 0;
+    setTotal(list.length);
+    setIndex(indexRef.current);
+    setStatus(list.length ? '' : '未找到');
+    if (select && list.length) selectHit(doc, list[indexRef.current]);
+  };
+
+  const step = (delta: number) => {
+    const doc = docOf();
+    if (!doc) return;
+    const list = hitsRef.current;
+    if (!list.length) {
+      sync(query, true);
+      return;
+    }
+    indexRef.current = (indexRef.current + delta + list.length) % list.length;
+    setIndex(indexRef.current);
+    setStatus('');
+    selectHit(doc, list[indexRef.current]);
+  };
+
+  const replaceCurrent = () => {
+    const doc = docOf();
+    if (!doc || !query.trim()) return;
+    if (!hitsRef.current.length) sync(query, true);
+    const list = hitsRef.current;
+    const hit = list[Math.min(indexRef.current, list.length - 1)];
+    if (!hit) {
+      setStatus('未找到');
+      return;
+    }
+    const value = hit.node.nodeValue || '';
+    hit.node.nodeValue = value.slice(0, hit.start) + replacement + value.slice(hit.end);
+    onCommit();
+    const next = collectMatches(doc.body, query, caseSensitive);
+    hitsRef.current = next;
+    if (indexRef.current >= next.length) indexRef.current = 0;
+    setTotal(next.length);
+    setIndex(indexRef.current);
+    setStatus('已替换 1 处');
+    if (next.length) selectHit(doc, next[indexRef.current]);
+  };
+
+  const replaceAll = () => {
+    const doc = docOf();
+    if (!doc || !query.trim()) return;
+    const list = collectMatches(doc.body, query, caseSensitive);
+    if (!list.length) {
+      setStatus('未找到');
+      return;
+    }
+    // 从后往前改文本节点，避免前面的替换让后面的偏移失效
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const hit = list[i];
+      const value = hit.node.nodeValue || '';
+      hit.node.nodeValue = value.slice(0, hit.start) + replacement + value.slice(hit.end);
+    }
+    onCommit();
+    hitsRef.current = [];
+    indexRef.current = 0;
+    setTotal(0);
+    setIndex(0);
+    setStatus(`已替换 ${list.length} 处`);
+  };
+
+  const close = () => {
+    docOf()?.getSelection()?.removeAllRanges();
+    onDone();
   };
 
   return (
-    <div className="find-bar">
-      <input
-        autoFocus
-        value={query}
-        placeholder="在当前章节中查找…"
-        onChange={(e) => setQuery(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') search();
-          if (e.key === 'Escape') onDone();
-        }}
-      />
-      <button className="btn ghost sm" onClick={search}>
-        查找
-      </button>
-      <span className="muted sm">{result}</span>
-      <button className="icon-btn" onClick={onDone}>
-        <Icon name="close" size={14} />
-      </button>
+    <div className="find-bar replace-bar">
+      <div className="find-row">
+        <input
+          autoFocus
+          value={query}
+          placeholder="在当前章节中查找…"
+          onChange={(e) => {
+            setQuery(e.target.value);
+            sync(e.target.value, true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              step(e.shiftKey ? -1 : 1);
+            }
+            if (e.key === 'Escape') close();
+          }}
+        />
+        <span className="muted sm find-count">
+          {query.trim() ? (total ? `${index + 1} / ${total}` : '0 / 0') : ''}
+        </span>
+        <button className="icon-btn" onClick={() => step(-1)} title="上一个（Shift+Enter）">
+          <Icon name="up" size={13} />
+        </button>
+        <button className="icon-btn" onClick={() => step(1)} title="下一个（Enter）">
+          <Icon name="down" size={13} />
+        </button>
+        <label className="case-toggle" title="区分大小写">
+          <input
+            type="checkbox"
+            checked={caseSensitive}
+            onChange={(e) => {
+              setCaseSensitive(e.target.checked);
+              sync(query, true, e.target.checked);
+            }}
+          />
+          Aa
+        </label>
+      </div>
+
+      <div className="find-row">
+        <input
+          value={replacement}
+          placeholder="替换为…"
+          onChange={(e) => setReplacement(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              replaceCurrent();
+            }
+            if (e.key === 'Escape') close();
+          }}
+        />
+        <button className="btn ghost sm" onClick={replaceCurrent} disabled={!query.trim()}>
+          替换
+        </button>
+        <button className="btn ghost sm" onClick={replaceAll} disabled={!query.trim()}>
+          全部替换
+        </button>
+        <span className="muted sm">{status}</span>
+        <button className="icon-btn" onClick={close} title="关闭">
+          <Icon name="close" size={14} />
+        </button>
+      </div>
     </div>
   );
+}
+
+interface TextHit {
+  node: Text;
+  start: number;
+  end: number;
+}
+
+/** 收集 body 里所有匹配（跳过 script / style） */
+function collectMatches(root: Node, query: string, caseSensitive: boolean): TextHit[] {
+  const doc = root.ownerDocument;
+  if (!doc || !query) return [];
+  const needle = caseSensitive ? query : query.toLowerCase();
+  const hits: TextHit[] = [];
+  const walker = doc.createTreeWalker(root, 4 /* SHOW_TEXT */, {
+    acceptNode(node: Node): number {
+      const tag = (node.parentElement?.tagName || '').toLowerCase();
+      if (tag === 'script' || tag === 'style' || tag === 'noscript') return 2; /* FILTER_REJECT */
+      return 1; /* FILTER_ACCEPT */
+    },
+  });
+  let node = walker.nextNode();
+  while (node) {
+    const text = node.nodeValue || '';
+    const haystack = caseSensitive ? text : text.toLowerCase();
+    let from = 0;
+    while (from <= haystack.length - needle.length) {
+      const at = haystack.indexOf(needle, from);
+      if (at < 0) break;
+      hits.push({ node: node as Text, start: at, end: at + needle.length });
+      from = at + Math.max(needle.length, 1);
+    }
+    node = walker.nextNode();
+  }
+  return hits;
 }

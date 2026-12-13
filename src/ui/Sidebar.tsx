@@ -32,6 +32,14 @@ interface Props {
   onAddChapter: () => void;
   onDeleteChapter: (path: string) => void;
   onMoveChapter: (path: string, delta: number) => void;
+  /** 拖拽排序：把 path 放到第 index 行（原始行序） */
+  onReorderChapter: (path: string, index: number) => void;
+  /** 重命名章节文件（只改文件名） */
+  onRenameChapter: (path: string, name: string) => void;
+  /** 删除非章节资源（图片 / 字体等） */
+  onDeleteEntry: (path: string) => void;
+  /** 上传并设为封面 */
+  onSetCover: (file: File) => void;
   onSyncToc: () => void;
   onApplyMeta: (patch: Partial<BookMeta>) => void;
   onTocChange: (nodes: TocNode[]) => void;
@@ -68,7 +76,12 @@ export function Sidebar(props: Props) {
         {tab === 'toc' && <TocPanel {...props} />}
         {tab === 'files' && <FileList {...props} />}
         {tab === 'meta' && (
-          <MetaPanel key={`${book.fileName}:${book.opfPath}`} book={book} onApply={props.onApplyMeta} />
+          <MetaPanel
+            key={`${book.fileName}:${book.opfPath}`}
+            book={book}
+            onApply={props.onApplyMeta}
+            onSetCover={props.onSetCover}
+          />
         )}
       </div>
 
@@ -81,8 +94,35 @@ export function Sidebar(props: Props) {
   );
 }
 
-function ChapterList({ book, path, onSelect, onAddChapter, onDeleteChapter, onMoveChapter }: Props) {
+function ChapterList({
+  book,
+  path,
+  onSelect,
+  onAddChapter,
+  onDeleteChapter,
+  onMoveChapter,
+  onReorderChapter,
+  onRenameChapter,
+  onNotify,
+}: Props) {
   const chapters = book.chapters;
+  const [dragPath, setDragPath] = useState<string | null>(null);
+  const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const [editing, setEditing] = useState<{ path: string; value: string } | null>(null);
+
+  const submitRename = () => {
+    if (!editing) return;
+    const value = editing.value.trim();
+    const current = editing.path;
+    setEditing(null);
+    if (!value) return;
+    try {
+      onRenameChapter(current, value);
+    } catch (err) {
+      onNotify((err as Error).message, 'error');
+    }
+  };
+
   return (
     <div className="panel">
       <div className="panel-head">
@@ -98,14 +138,61 @@ function ChapterList({ book, path, onSelect, onAddChapter, onDeleteChapter, onMo
         {chapters.map((c, i) => (
           <div
             key={c.path}
-            className={`chapter-row ${c.path === path ? 'active' : ''}`}
+            className={`chapter-row ${c.path === path ? 'active' : ''} ${
+              dragPath === c.path ? 'dragging' : ''
+            } ${dropIndex === i ? 'drop-target' : ''}`}
+            draggable={!editing}
+            onDragStart={(e) => {
+              setDragPath(c.path);
+              e.dataTransfer.effectAllowed = 'move';
+              e.dataTransfer.setData('text/plain', c.path);
+            }}
+            onDragEnd={() => {
+              setDragPath(null);
+              setDropIndex(null);
+            }}
+            onDragOver={(e) => {
+              if (!dragPath || dragPath === c.path) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              setDropIndex(i);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              const from = dragPath;
+              setDragPath(null);
+              setDropIndex(null);
+              if (from && from !== c.path) onReorderChapter(from, i);
+            }}
             onClick={() => onSelect(c.path)}
           >
             <span className="chapter-index">{String(i + 1).padStart(2, '0')}</span>
-            <span className="chapter-name" title={c.path}>
-              {c.title || '未命名章节'}
-            </span>
+            {editing?.path === c.path ? (
+              <input
+                className="chapter-name-input"
+                autoFocus
+                value={editing.value}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => setEditing({ path: c.path, value: e.target.value })}
+                onBlur={submitRename}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur();
+                  if (e.key === 'Escape') setEditing(null);
+                }}
+              />
+            ) : (
+              <span className="chapter-name" title={`${c.path}\n双击可重命名文件`} onDoubleClick={() => setEditing({ path: c.path, value: basename(c.path).replace(/\.[^.]+$/, '') })}>
+                {c.title || '未命名章节'}
+              </span>
+            )}
             <span className="chapter-actions" onClick={(e) => e.stopPropagation()}>
+              <button
+                className="icon-btn xs"
+                onClick={() => setEditing({ path: c.path, value: basename(c.path).replace(/\.[^.]+$/, '') })}
+                title="重命名章节文件"
+              >
+                <Icon name="edit" size={12} />
+              </button>
               <button
                 className="icon-btn xs"
                 disabled={i === 0}
@@ -129,7 +216,9 @@ function ChapterList({ book, path, onSelect, onAddChapter, onDeleteChapter, onMo
           </div>
         ))}
       </div>
-      <p className="panel-tip">点击切换章节；上下箭头调整阅读顺序，导出后目录顺序随之改变。</p>
+      <p className="panel-tip">
+        点击切换章节；拖动行可调整阅读顺序；双击章节名可重命名文件。导出后目录顺序随之改变。
+      </p>
     </div>
   );
 }
@@ -327,7 +416,7 @@ function TocPanel({ book, path, fragment, rev, onJump, onSyncToc, onTocChange, o
 
 /* ---------------------------------------------------------------- */
 
-function FileList({ book, path, mode, onSelect }: Props) {
+function FileList({ book, path, mode, onSelect, onDeleteEntry }: Props) {
   const groups = new Map<string, string[]>();
   for (const p of book.entries.keys()) {
     if (p === 'mimetype') continue;
@@ -365,14 +454,26 @@ function FileList({ book, path, mode, onSelect }: Props) {
               return (
                 <div
                   key={p}
-                  className={`file-row ${p === path ? 'active' : ''} ${isText ? '' : 'readonly'}`}
+                  className={`file-row ${p === path ? 'active' : ''} ${isText ? '' : 'asset'}`}
                   onClick={() => onSelect(p)}
-                  title={isText ? p : `${p}（二进制资源，不可直接编辑）`}
+                  title={isText ? p : `${p}\n点击预览，右侧按钮可删除`}
                 >
                   <Icon name={fileIcon(p)} size={13} />
                   <span className="file-name">{basename(p)}</span>
                   {book.changed.has(p) && <span className="changed-dot" title="已修改" />}
                   <span className="file-size">{ext === 'xhtml' || ext === 'css' ? '' : formatBytes(size)}</span>
+                  {!isText && (
+                    <button
+                      className="file-del"
+                      title="从书中删除这个资源"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteEntry(p);
+                      }}
+                    >
+                      <Icon name="trash" size={11} />
+                    </button>
+                  )}
                 </div>
               );
             })}
@@ -382,16 +483,33 @@ function FileList({ book, path, mode, onSelect }: Props) {
   );
 }
 
-function MetaPanel({ book, onApply }: { book: EpubBook; onApply: (patch: Partial<BookMeta>) => void }) {
+function MetaPanel({
+  book,
+  onApply,
+  onSetCover,
+}: {
+  book: EpubBook;
+  onApply: (patch: Partial<BookMeta>) => void;
+  onSetCover: (file: File) => void;
+}) {
   const [title, setTitle] = useState(book.meta.title);
   const [creators, setCreators] = useState(book.meta.creators.join('、'));
   const [language, setLanguage] = useState(book.meta.language || 'zh-CN');
   const [publisher, setPublisher] = useState(book.meta.publisher);
   const [identifier, setIdentifier] = useState(book.meta.identifier);
   const [description, setDescription] = useState(book.meta.description);
+  const [date, setDate] = useState((book.meta.date || '').slice(0, 10));
+  const [subjects, setSubjects] = useState(book.meta.subjects.join('、'));
   const [coverPath, setCoverPath] = useState(book.meta.coverPath || '');
+  const coverInput = useRef<HTMLInputElement | null>(null);
 
-  const images = [...book.entries.keys()].filter((p) => /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(p));
+  useEffect(() => {
+    setCoverPath(book.meta.coverPath || '');
+  }, [book.meta.coverPath]);
+
+  const images = [...book.entries.keys()].filter((p) =>
+    /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i.test(p),
+  );
 
   const submit = () => {
     onApply({
@@ -404,6 +522,11 @@ function MetaPanel({ book, onApply }: { book: EpubBook; onApply: (patch: Partial
       publisher,
       identifier,
       description,
+      date,
+      subjects: subjects
+        .split(/[,，、;；]/)
+        .map((s) => s.trim())
+        .filter(Boolean),
       coverPath: coverPath || null,
     });
   };
@@ -439,6 +562,21 @@ function MetaPanel({ book, onApply }: { book: EpubBook; onApply: (patch: Partial
         </label>
       </div>
 
+      <div className="field-row">
+        <label className="field">
+          <span>出版日期</span>
+          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>主题 / 标签</span>
+          <input
+            value={subjects}
+            onChange={(e) => setSubjects(e.target.value)}
+            placeholder="用顿号分隔"
+          />
+        </label>
+      </div>
+
       <label className="field">
         <span>标识符（ISBN / UUID）</span>
         <input value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder="可选" />
@@ -466,6 +604,29 @@ function MetaPanel({ book, onApply }: { book: EpubBook; onApply: (patch: Partial
         </select>
       </label>
 
+      <div className="cover-actions">
+        <button className="btn ghost sm" onClick={() => coverInput.current?.click()}>
+          <Icon name="picture" size={13} />
+          上传封面图片
+        </button>
+        {coverPath && (
+          <button className="btn ghost sm" onClick={() => setCoverPath('')}>
+            清除封面
+          </button>
+        )}
+        <input
+          ref={coverInput}
+          type="file"
+          accept="image/*"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) onSetCover(file);
+          }}
+        />
+      </div>
+
       {coverPath && book.assetUrl(coverPath) && (
         <div className="cover-preview">
           <img src={book.assetUrl(coverPath)!} alt="封面预览" />
@@ -476,7 +637,9 @@ function MetaPanel({ book, onApply }: { book: EpubBook; onApply: (patch: Partial
         <Icon name="check" size={15} />
         写入书籍信息
       </button>
-      <p className="panel-tip">信息会写入 content.opf，导出后阅读器可见。</p>
+      <p className="panel-tip">
+        信息会写入 content.opf，导出后阅读器可见。上传封面会立即写入，其余字段点按钮保存。
+      </p>
     </div>
   );
 }

@@ -17,7 +17,8 @@ import {
   xmlEscape,
 } from './paths';
 import { extractBodyInner, firstHeading, getDocTitle, setDocTitle } from './xhtml';
-import { navSkeleton, tocFromSpineTitles, writeToc } from './toc';
+import { navSkeleton, readToc, tocFromSpineTitles, writeToc } from './toc';
+import type { TocNode } from './toc';
 
 const OPF_NS = 'http://www.idpf.org/2007/opf';
 const DC_NS = 'http://purl.org/dc/elements/1.1/';
@@ -41,6 +42,10 @@ export interface BookMeta {
   publisher: string;
   description: string;
   identifier: string;
+  /** 出版日期（dc:date，YYYY-MM-DD） */
+  date: string;
+  /** 主题 / 标签（dc:subject，可多个） */
+  subjects: string[];
   coverPath: string | null;
 }
 
@@ -58,6 +63,8 @@ function emptyMeta(): BookMeta {
     publisher: '',
     description: '',
     identifier: '',
+    date: '',
+    subjects: [],
     coverPath: null,
   };
 }
@@ -122,6 +129,7 @@ export class EpubBook {
     const book = new EpubBook(`${safeTitle}.epub`);
     const opfPath = 'OEBPS/content.opf';
     const now = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+    const today = now.slice(0, 10);
     const uuid = `urn:uuid:${crypto.randomUUID()}`;
 
     const opf = `<?xml version="1.0" encoding="utf-8"?>
@@ -131,16 +139,25 @@ export class EpubBook {
     <dc:title>${xmlEscape(safeTitle)}</dc:title>
     ${author ? `<dc:creator>${xmlEscape(author)}</dc:creator>` : ''}
     <dc:language>zh-CN</dc:language>
+    <dc:date>${today}</dc:date>
     <meta property="dcterms:modified">${now}</meta>
+    <meta name="cover" content="cover-image"/>
   </metadata>
   <manifest>
     <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
     <item id="css" href="Styles/style.css" media-type="text/css"/>
+    <item id="cover-image" href="Images/cover.svg" media-type="image/svg+xml" properties="cover-image"/>
+    <item id="cover" href="Text/cover.xhtml" media-type="application/xhtml+xml"/>
     <item id="ch1" href="Text/chapter-1.xhtml" media-type="application/xhtml+xml"/>
   </manifest>
-  <spine>
+  <spine toc="ncx">
+    <itemref idref="cover" linear="no"/>
     <itemref idref="ch1"/>
   </spine>
+  <guide>
+    <reference type="cover" title="封面" href="Text/cover.xhtml"/>
+  </guide>
 </package>
 `;
 
@@ -157,6 +174,8 @@ p { margin: 0 0 0.8em; text-indent: 2em; }
 p.no-indent { text-indent: 0; }
 blockquote { margin: 1em 2em; font-style: italic; }
 img { max-width: 100%; }
+body.cover { margin: 0; padding: 0; text-align: center; }
+body.cover img { max-width: 100%; max-height: 100vh; }
 `;
 
     const nav = `<?xml version="1.0" encoding="utf-8"?>
@@ -174,6 +193,46 @@ img { max-width: 100%; }
         <li><a href="Text/chapter-1.xhtml">第一章</a></li>
       </ol>
     </nav>
+    <nav epub:type="landmarks" id="landmarks" hidden="hidden">
+      <h2>指南</h2>
+      <ol>
+        <li><a epub:type="cover" href="Text/cover.xhtml">封面</a></li>
+        <li><a epub:type="bodymatter" href="Text/chapter-1.xhtml">正文</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>
+`;
+
+    const ncx = `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE ncx PUBLIC "-//NISO//DTD ncx 2005-1//EN" "http://www.daisy.org/z3986/2005/ncx-2005-1.dtd">
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head>
+    <meta name="dtb:uid" content="${xmlEscape(uuid)}"/>
+    <meta name="dtb:depth" content="1"/>
+    <meta name="dtb:totalPageCount" content="0"/>
+    <meta name="dtb:maxPageNumber" content="0"/>
+  </head>
+  <docTitle><text>${xmlEscape(safeTitle)}</text></docTitle>
+  <navMap>
+    <navPoint id="navPoint-1" playOrder="1">
+      <navLabel><text>第一章</text></navLabel>
+      <content src="Text/chapter-1.xhtml"/>
+    </navPoint>
+  </navMap>
+</ncx>
+`;
+
+    const coverPage = `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="${XHTML_NS}" lang="zh-CN" xml:lang="zh-CN">
+  <head>
+    <meta charset="utf-8"/>
+    <title>封面</title>
+    <link rel="stylesheet" type="text/css" href="../Styles/style.css"/>
+  </head>
+  <body class="cover">
+    <img src="../Images/cover.svg" alt="封面"/>
   </body>
 </html>
 `;
@@ -184,7 +243,10 @@ img { max-width: 100%; }
     book.entries.set('META-INF/container.xml', encodeText(containerXml(opfPath)));
     book.entries.set(opfPath, encodeText(opf));
     book.entries.set('OEBPS/nav.xhtml', encodeText(nav));
+    book.entries.set('OEBPS/toc.ncx', encodeText(ncx));
     book.entries.set('OEBPS/Styles/style.css', encodeText(css));
+    book.entries.set('OEBPS/Images/cover.svg', encodeText(coverSvg(safeTitle, author)));
+    book.entries.set('OEBPS/Text/cover.xhtml', encodeText(coverPage));
     book.entries.set('OEBPS/Text/chapter-1.xhtml', encodeText(chapter));
 
     book.opfPath = opfPath;
@@ -314,6 +376,8 @@ img { max-width: 100%; }
     if (spineEl) {
       for (const el of Array.from(spineEl.children)) {
         if (el.localName !== 'itemref') continue;
+        // linear="no" 的项（封面页等）不属于线性阅读顺序，不放进章节列表
+        if ((el.getAttribute('linear') || 'yes').toLowerCase() === 'no') continue;
         const idref = el.getAttribute('idref') || '';
         const item = this.manifest.find((m) => m.id === idref);
         if (item) this.spine.push(item.path);
@@ -344,6 +408,10 @@ img { max-width: 100%; }
     meta.publisher = (firstEl(md, 'publisher')?.textContent || '').trim();
     meta.description = (firstEl(md, 'description')?.textContent || '').trim();
     meta.identifier = (firstEl(md, 'identifier')?.textContent || '').trim();
+    meta.date = (firstEl(md, 'date')?.textContent || '').trim();
+    meta.subjects = allEl(md, 'subject')
+      .map((el) => (el.textContent || '').trim())
+      .filter(Boolean);
 
     const coverMeta = allEl(md, 'meta').find((m) => m.getAttribute('name') === 'cover');
     const coverId = coverMeta?.getAttribute('content') || '';
@@ -390,7 +458,7 @@ img { max-width: 100%; }
   }
 
   updateMeta(patch: Partial<BookMeta>): void {
-    this.editOpf(({ doc, metadata }) => {
+    this.editOpf(({ doc, metadata, manifest }) => {
       const setDc = (name: string, value: string) => {
         const existing = allEl(metadata, name);
         let el = existing[0];
@@ -413,6 +481,22 @@ img { max-width: 100%; }
         else allEl(metadata, 'description').forEach((el) => el.remove());
       }
       if (patch.identifier !== undefined && patch.identifier) setDc('identifier', patch.identifier);
+
+      if (patch.date !== undefined) {
+        if (patch.date) setDc('date', patch.date);
+        else allEl(metadata, 'date').forEach((el) => el.remove());
+      }
+
+      if (patch.subjects) {
+        allEl(metadata, 'subject').forEach((el) => el.remove());
+        for (const subject of patch.subjects) {
+          const clean = subject.trim();
+          if (!clean) continue;
+          const el = doc.createElementNS(DC_NS, 'dc:subject');
+          el.textContent = clean;
+          metadata.appendChild(el);
+        }
+      }
 
       if (patch.creators) {
         allEl(metadata, 'creator').forEach((el) => el.remove());
@@ -438,6 +522,19 @@ img { max-width: 100%; }
           coverMeta.setAttribute('content', item.id);
         } else {
           metas.forEach((m) => m.remove());
+        }
+
+        // EPUB3 用 manifest 的 properties="cover-image" 标记封面，和 EPUB2 的 meta 同步维护
+        for (const el of Array.from(manifest.children)) {
+          if (el.localName !== 'item') continue;
+          const resolved = resolveHref(this.opfPath, el.getAttribute('href') || '');
+          const props = (el.getAttribute('properties') || '').split(/\s+/).filter(Boolean);
+          const isCover = !!patch.coverPath && resolved?.path === patch.coverPath;
+          const nextProps = isCover
+            ? Array.from(new Set([...props, 'cover-image']))
+            : props.filter((p) => p !== 'cover-image');
+          if (nextProps.length) el.setAttribute('properties', nextProps.join(' '));
+          else el.removeAttribute('properties');
         }
       }
 
@@ -467,10 +564,34 @@ img { max-width: 100%; }
     return title;
   }
 
-  setChapterTitle(path: string, title: string): void {
+  setChapterTitle(path: string, title: string, syncToc = false): void {
     const src = this.text(path);
     if (!src) return;
     this.writeText(path, setDocTitle(src, title));
+    if (syncToc) this.syncTocLabel(path, title);
+  }
+
+  /** 改章节标题时把目录里指向该章的一级条目一起更新，避免目录和正文对不上 */
+  private syncTocLabel(path: string, label: string): void {
+    if (!this.hasTocFile()) return;
+    try {
+      const toc = readToc(this);
+      let touched = false;
+      const walk = (nodes: TocNode[]): TocNode[] =>
+        nodes.map((node) => {
+          const hit = node.path === path && !node.fragment;
+          if (hit) touched = true;
+          return {
+            ...node,
+            label: hit ? label : node.label,
+            children: walk(node.children),
+          };
+        });
+      const next = walk(toc);
+      if (touched) writeToc(this, next);
+    } catch {
+      /* 目录写不进去不影响正文改名 */
+    }
   }
 
   private uniqueId(prefix: string): string {
@@ -479,7 +600,17 @@ img { max-width: 100%; }
     return `${prefix}${i}`;
   }
 
+  /** 书里是否已经存在 nav / ncx；没有时不必为了增删章节去凭空造目录 */
+  private hasTocFile(): boolean {
+    return !!(
+      (this.navPath && this.entries.has(this.navPath)) ||
+      (this.ncxPath && this.entries.has(this.ncxPath))
+    );
+  }
+
   addChapter(title = '新章节'): string {
+    // 插入前先读一次目录：插入后按 spine 兜底重建会把新章节重复算进去
+    const tocBefore = this.hasTocFile() ? readToc(this) : null;
     const lastChapter = this.spine[this.spine.length - 1];
     const chapterDir = lastChapter ? dirname(lastChapter) : joinPath(this.opfDir, 'Text');
     const n = this.spine.length + 1;
@@ -502,11 +633,22 @@ img { max-width: 100%; }
       spine.appendChild(ref);
     });
     this.reload();
+    if (tocBefore) {
+      try {
+        writeToc(this, [
+          ...tocBefore,
+          { label: title, path, fragment: '', children: [] },
+        ]);
+      } catch {
+        /* 目录写不进去不影响新增章节 */
+      }
+    }
     return path;
   }
 
   removeChapter(path: string): string {
     if (this.spine.length <= 1) throw new Error('至少要保留一个章节');
+    const tocBefore = this.hasTocFile() ? readToc(this) : null;
     const item = this.manifest.find((m) => m.path === path);
     const idx = this.spine.indexOf(path);
 
@@ -529,6 +671,14 @@ img { max-width: 100%; }
     this.changed.add(this.opfPath);
     this.reload();
 
+    if (tocBefore) {
+      try {
+        writeToc(this, pruneToc(tocBefore, path));
+      } catch {
+        /* 目录写不进去不影响删除章节 */
+      }
+    }
+
     const remaining = this.chapters;
     const next = remaining[Math.min(idx, remaining.length - 1)];
     return next ? next.path : '';
@@ -536,10 +686,20 @@ img { max-width: 100%; }
 
   moveChapter(path: string, delta: number): void {
     const i = this.spine.indexOf(path);
-    const j = i + delta;
-    if (i < 0 || j < 0 || j >= this.spine.length) return;
+    if (i < 0) return;
+    this.moveChapterTo(path, i + delta);
+  }
+
+  /** 把章节拖到指定阅读顺序位置（targetIndex 为移动后的下标） */
+  moveChapterTo(path: string, targetIndex: number): void {
+    const from = this.spine.indexOf(path);
+    if (from < 0) return;
+    const to = Math.max(0, Math.min(this.spine.length - 1, targetIndex));
+    if (to === from) return;
+
     const order = [...this.spine];
-    [order[i], order[j]] = [order[j], order[i]];
+    order.splice(from, 1);
+    order.splice(to, 0, path);
 
     const idByPath = new Map(this.manifest.map((m) => [m.path, m.id]));
     this.editOpf(({ spine }) => {
@@ -557,6 +717,117 @@ img { max-width: 100%; }
       }
     });
     this.reload();
+  }
+
+  /**
+   * 重命名章节文件（只改文件名，不动 extension）。
+   * 同步更新 OPF 的 href 与 nav/ncx 里的引用；其它 XHTML 内部链到旧文件名的链接需要手工检查。
+   */
+  renameChapterFile(path: string, nextName: string): string {
+    const ext = extname(path) || 'xhtml';
+    const clean = nextName
+      .trim()
+      .replace(/\.(xhtml|html|htm)$/i, '')
+      .replace(/[\\/:*?"<>|#%]+/g, '_')
+      .replace(/\s+/g, '-');
+    if (!clean) throw new Error('文件名不能为空');
+    const dir = dirname(path);
+    const target = joinPath(dir, `${clean}.${ext}`);
+    if (target === path) return path;
+    if (this.entries.has(target)) throw new Error(`已有同名文件：${basename(target)}`);
+
+    const bytes = this.entries.get(path);
+    if (!bytes) throw new Error('找不到这个章节文件');
+    const tocBefore = this.hasTocFile() ? readToc(this) : null;
+
+    this.entries.delete(path);
+    this.entries.set(target, bytes);
+    const text = this.textCache.get(path);
+    if (text !== undefined) {
+      this.textCache.delete(path);
+      this.textCache.set(target, text);
+    }
+    const title = this.titleCache.get(path);
+    if (title !== undefined) {
+      this.titleCache.delete(path);
+      this.titleCache.set(target, title);
+    }
+    this.changed.delete(path);
+    this.changed.add(target);
+
+    this.editOpf(({ manifest }) => {
+      for (const el of Array.from(manifest.children)) {
+        if (el.localName !== 'item') continue;
+        const resolved = resolveHref(this.opfPath, el.getAttribute('href') || '');
+        if (resolved?.path === path) el.setAttribute('href', relativePath(this.opfDir, target));
+      }
+    });
+
+    if (tocBefore) {
+      try {
+        const retarget = (nodes: TocNode[]): TocNode[] =>
+          nodes.map((node) => ({
+            ...node,
+            path: node.path === path ? target : node.path,
+            children: retarget(node.children),
+          }));
+        writeToc(this, retarget(tocBefore));
+      } catch {
+        /* 目录引用没更新也不影响文件本身 */
+      }
+    }
+
+    this.reload();
+    return target;
+  }
+
+  /* ------------------------------------------------------------ *
+   * 资源删除 / 封面
+   * ------------------------------------------------------------ */
+
+  /** 删除一个非章节资源（图片 / 字体 / CSS 等），并同步 OPF manifest */
+  removeEntry(path: string): void {
+    if (!this.entries.has(path)) return;
+    if (path === 'mimetype' || path === this.opfPath || path.startsWith('META-INF/')) {
+      throw new Error('这是 EPUB 必需文件，不能删除');
+    }
+    if (path === this.navPath || path === this.ncxPath) {
+      throw new Error('目录文件不能删除；需要的话可以在「目录」里重建');
+    }
+    if (this.spine.includes(path)) throw new Error('章节请从「章节」列表删除');
+
+    const item = this.manifest.find((m) => m.path === path);
+    this.editOpf(({ manifest, metadata }) => {
+      // 按 href 匹配删除，兼容 manifest 里缺 id 的非标准书
+      for (const el of Array.from(manifest.children)) {
+        if (el.localName !== 'item') continue;
+        const resolved = resolveHref(this.opfPath, el.getAttribute('href') || '');
+        if (resolved?.path === path) el.remove();
+      }
+      if (item?.id) {
+        allEl(metadata, 'meta').forEach((m) => {
+          if (m.getAttribute('name') === 'cover' && m.getAttribute('content') === item.id) m.remove();
+        });
+      }
+    });
+
+    const url = this.urlCache.get(path);
+    if (url) {
+      URL.revokeObjectURL(url);
+      this.urlCache.delete(path);
+    }
+    this.entries.delete(path);
+    this.textCache.delete(path);
+    this.titleCache.delete(path);
+    this.changed.delete(path);
+    this.reload();
+  }
+
+  /** 上传一张图片并设为封面（同时写 meta cover 与 cover-image 属性） */
+  setCoverImage(fileName: string, bytes: Uint8Array): string {
+    const path = this.addImage(fileName, bytes);
+    this.updateMeta({ coverPath: path });
+    return path;
   }
 
   /** 按 spine 顺序重建 nav.xhtml / toc.ncx */
@@ -683,5 +954,51 @@ export function containerXml(opfPath: string): string {
     <rootfile full-path="${xmlEscape(opfPath)}" media-type="application/oebps-package+xml"/>
   </rootfiles>
 </container>
+`;
+}
+
+/** 删除章节后同步清理目录里指向该文件的条目（整棵子树一起移除） */
+function pruneToc(nodes: TocNode[], path: string): TocNode[] {
+  return nodes
+    .filter((node) => node.path !== path)
+    .map((node) => ({ ...node, children: pruneToc(node.children, path) }));
+}
+
+/** 新建空白书时生成一张纯 SVG 封面（矢量、无需 canvas，任何阅读器都能当图片渲染） */
+export function coverSvg(title: string, author: string): string {
+  const text = (title || '未命名书籍').trim();
+  const lines: string[] = [];
+  const perLine = text.length > 24 ? 8 : 7;
+  for (let i = 0; i < text.length && lines.length < 4; i += perLine) {
+    lines.push(text.slice(i, i + perLine));
+  }
+  if (lines.length > 4) lines.length = 4;
+  const startY = 620 - (lines.length - 1) * 52;
+  const titleText = lines
+    .map(
+      (line, index) =>
+        `<text x="600" y="${startY + index * 104}" font-family="'Songti SC','Source Han Serif SC','Noto Serif CJK SC',serif" font-size="72" fill="#f2ead9" text-anchor="middle">${xmlEscape(line)}</text>`,
+    )
+    .join('\n    ');
+  const authorText = author.trim()
+    ? `<text x="600" y="${startY + lines.length * 104 + 120}" font-family="'Songti SC','Source Han Serif SC',serif" font-size="36" fill="#b9ae94" text-anchor="middle">${xmlEscape(author.trim())}</text>`
+    : '';
+
+  return `<?xml version="1.0" encoding="utf-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1800" viewBox="0 0 1200 1800">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#20293b"/>
+      <stop offset="0.55" stop-color="#131a28"/>
+      <stop offset="1" stop-color="#0c111b"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="1800" fill="url(#bg)"/>
+  <rect x="80" y="80" width="1040" height="1640" fill="none" stroke="#8a7a58" stroke-width="2" opacity="0.55"/>
+  <line x1="360" y1="${startY + lines.length * 104 + 40}" x2="840" y2="${startY + lines.length * 104 + 40}" stroke="#8a7a58" stroke-width="2"/>
+  ${titleText}
+  ${authorText}
+  <text x="600" y="1690" font-family="sans-serif" font-size="24" fill="#5f6b7f" text-anchor="middle" letter-spacing="6">EPUB STUDIO</text>
+</svg>
 `;
 }

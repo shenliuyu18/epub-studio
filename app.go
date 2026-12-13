@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
@@ -31,6 +33,8 @@ type SaveResult struct {
 type App struct {
 	ctx         context.Context
 	pendingFile string
+	dirty       atomic.Bool
+	allowClose  atomic.Bool
 }
 
 func NewApp() *App {
@@ -50,6 +54,27 @@ func (a *App) startup(ctx context.Context) {
 
 func (a *App) domReady(ctx context.Context) {
 	// 前端挂载后主动来取，避免事件早于监听注册
+}
+
+// onBeforeClose 有未保存改动时先拦住窗口关闭，让前端弹确认；
+// 前端确认放弃后调用 QuitApp，二次进入时 allowClose 已置位，直接放行。
+func (a *App) onBeforeClose(ctx context.Context) bool {
+	if a.allowClose.Load() || !a.dirty.Load() {
+		return true
+	}
+	wailsruntime.EventsEmit(ctx, "app:close-request")
+	return false
+}
+
+// SetDirty 前端同步“是否有未保存改动”
+func (a *App) SetDirty(dirty bool) {
+	a.dirty.Store(dirty)
+}
+
+// QuitApp 前端确认放弃改动后真正退出
+func (a *App) QuitApp() {
+	a.allowClose.Store(true)
+	wailsruntime.Quit(a.ctx)
 }
 
 // secondInstance 再次双击文件时（应用已在运行），推给前端
@@ -135,6 +160,32 @@ func (a *App) SaveEpub(fileName string, dataBase64 string) (*SaveResult, error) 
 	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return &SaveResult{OK: false, Message: err.Error()}, nil
+	}
+	return &SaveResult{OK: true, Path: path}, nil
+}
+
+// SaveEpubTo 直接写回已知路径（保存到原文件 / 另存到指定路径），不弹对话框。
+// 只允许 .epub，避免误写其它文件。
+func (a *App) SaveEpubTo(path string, dataBase64 string) (*SaveResult, error) {
+	if !strings.EqualFold(filepath.Ext(path), ".epub") {
+		return &SaveResult{OK: false, Message: "只能保存为 .epub 文件"}, nil
+	}
+	data, err := base64.StdEncoding.DecodeString(dataBase64)
+	if err != nil {
+		return &SaveResult{OK: false, Message: "数据编码错误，无法保存"}, nil
+	}
+	if len(data) == 0 {
+		return &SaveResult{OK: false, Message: "内容为空，放弃保存"}, nil
+	}
+	if info, statErr := os.Stat(path); statErr == nil && info.IsDir() {
+		return &SaveResult{OK: false, Message: "目标路径是一个文件夹"}, nil
+	}
+	if writeErr := os.WriteFile(path, data, 0o644); writeErr != nil {
+		message := writeErr.Error()
+		if errors.Is(writeErr, os.ErrPermission) {
+			message = "没有写入权限（文件可能被占用或只读）"
+		}
+		return &SaveResult{OK: false, Message: message}, nil
 	}
 	return &SaveResult{OK: true, Path: path}, nil
 }

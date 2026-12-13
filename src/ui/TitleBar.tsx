@@ -18,11 +18,23 @@ interface Props {
   onMode: (mode: EditMode) => void;
   onOpen: () => void;
   onNew: () => void;
-  onExport: () => void;
+  onSave: () => void;
+  onSaveAs: () => void;
   onToggleSidebar: () => void;
 }
 
-export function TitleBar({ book, dirty, mode, busy, onMode, onOpen, onNew, onExport, onToggleSidebar }: Props) {
+export function TitleBar({
+  book,
+  dirty,
+  mode,
+  busy,
+  onMode,
+  onOpen,
+  onNew,
+  onSave,
+  onSaveAs,
+  onToggleSidebar,
+}: Props) {
   const title = book ? book.meta.title || book.fileName.replace(/\.epub$/i, '') : 'EPUB Studio';
   const desktop = isDesktop();
 
@@ -77,9 +89,23 @@ export function TitleBar({ book, dirty, mode, busy, onMode, onOpen, onNew, onExp
           <Icon name="upload" size={15} />
           <span className="label">打开</span>
         </button>
-        <button className="btn primary" onClick={onExport} disabled={!book || !!busy} title="导出 EPUB（Ctrl+S）">
+        <button
+          className={`btn primary ${dirty ? 'dirty' : ''}`}
+          onClick={onSave}
+          disabled={!book || !!busy}
+          title="保存到原文件；没有原文件时会弹出保存对话框（Ctrl+S）"
+        >
+          <Icon name="save" size={15} />
+          <span className="label">{busy ? '处理中' : '保存'}</span>
+        </button>
+        <button
+          className="btn ghost"
+          onClick={onSaveAs}
+          disabled={!book || !!busy}
+          title="另存为新文件（Ctrl+Shift+S）"
+        >
           <Icon name="export" size={15} />
-          <span className="label">{busy ? '处理中' : '导出 EPUB'}</span>
+          <span className="label">另存为</span>
         </button>
       </div>
 

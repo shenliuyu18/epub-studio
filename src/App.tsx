@@ -1,19 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BookMeta, EditMode, EpubBook } from './core/epub';
 import { EpubBook as Book } from './core/epub';
+import { basename } from './core/paths';
 import { writeToc } from './core/toc';
 import type { TocNode } from './core/toc';
 import { QuickEditor } from './ui/QuickEditor';
 import { ProEditor } from './ui/ProEditor';
+import { AssetPreview } from './ui/AssetPreview';
 import { Sidebar } from './ui/Sidebar';
 import type { SidebarTab } from './ui/Sidebar';
 import { TitleBar } from './ui/TitleBar';
 import { Icon } from './ui/icons';
 import {
   isDesktop,
+  onDesktopCloseRequest,
   onDesktopOpenFile,
   openEpubFile,
+  quitApp,
   saveEpubFile,
+  setDirtyState,
   setWindowTitle,
 } from './platform/bridge';
 import type { OpenResult } from './platform/bridge';
@@ -30,6 +35,10 @@ export default function App() {
   const [book, setBook] = useState<EpubBook | null>(null);
   const [bookSeq, setBookSeq] = useState(0);
   const [path, setPath] = useState('');
+  /** 桌面端打开时的原文件绝对路径；没有它就只能「另存为」 */
+  const [filePath, setFilePath] = useState<string | null>(null);
+  /** 正在全屏预览的二进制资源 */
+  const [preview, setPreview] = useState<string | null>(null);
   const [fragment, setFragment] = useState<string | null>(null);
   const [mode, setMode] = useState<EditMode>('quick');
   const [tab, setTab] = useState<SidebarTab>('chapters');
@@ -72,6 +81,8 @@ export default function App() {
 
   /** 编辑发生后：延迟打脏标记，避免每个按键都重绘侧栏 */
   const markDirty = useCallback(() => {
+    // 立即同步给 Go：避免刚编辑就关窗时，300ms 防抖还没把 dirty 传过去
+    setDirtyState(true);
     const seq = seqRef.current;
     if (dirtyTimer.current) window.clearTimeout(dirtyTimer.current);
     dirtyTimer.current = window.setTimeout(() => {
@@ -92,6 +103,8 @@ export default function App() {
         setBookSeq((s) => s + 1);
         setBook(loaded);
         setPath(loaded.chapters[0].path);
+        setFilePath(res.path ?? null);
+        setPreview(null);
         setFragment(null);
         setMode('quick');
         setTab('chapters');
@@ -123,6 +136,8 @@ export default function App() {
     setBookSeq((s) => s + 1);
     setBook(fresh);
     setPath(fresh.chapters[0]?.path ?? '');
+    setFilePath(null);
+    setPreview(null);
     setFragment(null);
     setMode('quick');
     setTab('meta');
@@ -132,26 +147,43 @@ export default function App() {
     notify('已新建空白书，先填书名和作者再动笔');
   }, [notify]);
 
-  const handleExport = useCallback(async () => {
-    const current = bookRef.current;
-    if (!current) return;
-    setBusy('正在打包 EPUB…');
-    try {
-      const bytes = await current.toBytes();
-      setBusy('正在保存…');
-      const res = await saveEpubFile(current.suggestedFileName(), bytes);
-      if (res.ok) {
-        setDirty(false);
-        notify(res.message);
-      } else if (res.message !== '已取消保存') {
-        notify(res.message, 'error');
+  const persist = useCallback(
+    async (targetPath: string | null, label: string) => {
+      const current = bookRef.current;
+      if (!current) return;
+      setBusy('正在打包 EPUB…');
+      try {
+        const bytes = await current.toBytes();
+        setBusy('正在保存…');
+        const res = await saveEpubFile(current.suggestedFileName(), bytes, targetPath);
+        if (res.ok) {
+          setDirty(false);
+          if (res.path) {
+            setFilePath(res.path);
+            current.fileName = basename(res.path);
+            setWindowTitle(`EPUB Studio — ${current.meta.title || current.fileName}`);
+          }
+          notify(res.message);
+        } else if (res.message !== '已取消保存') {
+          notify(res.message, 'error');
+        }
+      } catch (err) {
+        notify(`${label}失败：${(err as Error).message}`, 'error');
+      } finally {
+        setBusy(null);
       }
-    } catch (err) {
-      notify(`导出失败：${(err as Error).message}`, 'error');
-    } finally {
-      setBusy(null);
-    }
-  }, [notify]);
+    },
+    [notify],
+  );
+
+  /** 保存：有原文件就直接覆盖，没有就退化为另存为 */
+  const handleSave = useCallback(() => {
+    void persist(filePath, '保存');
+  }, [persist, filePath]);
+
+  const handleSaveAs = useCallback(() => {
+    void persist(null, '另存为');
+  }, [persist]);
 
   const switchMode = useCallback((next: EditMode) => {
     const current = bookRef.current;
@@ -168,15 +200,17 @@ export default function App() {
       const current = bookRef.current;
       if (!current) return;
       if (!current.isText(target)) {
-        notify('图片等二进制资源暂不支持编辑', 'error');
+        setPreview(target);
+        setDrawer(false);
         return;
       }
+      setPreview(null);
       setPath(target);
       setFragment(anchor || null);
       if (!isHtmlPath(target) && mode === 'quick') setMode('pro');
       setDrawer(false);
     },
-    [mode, notify],
+    [mode],
   );
 
   const handleAddChapter = useCallback(() => {
@@ -220,6 +254,73 @@ export default function App() {
     setDirty(true);
     setRev((r) => r + 1);
   }, []);
+
+  const handleReorderChapter = useCallback((target: string, index: number) => {
+    const current = bookRef.current;
+    if (!current) return;
+    const from = current.spine.indexOf(target);
+    if (from < 0) return;
+    // 拖拽时 index 是“放到第几行”，向前拖要减 1（删除自身后目标行会左移）
+    const to = from < index ? index - 1 : index;
+    current.moveChapterTo(target, to);
+    setDirty(true);
+    setRev((r) => r + 1);
+  }, []);
+
+  const handleRenameChapter = useCallback(
+    (target: string, name: string) => {
+      const current = bookRef.current;
+      if (!current) return;
+      const next = current.renameChapterFile(target, name);
+      if (target === pathRef.current) setPath(next);
+      setDirty(true);
+      setRev((r) => r + 1);
+      notify(`已重命名为 ${basename(next)}`);
+    },
+    [notify],
+  );
+
+  const handleDeleteEntry = useCallback(
+    (target: string) => {
+      const current = bookRef.current;
+      if (!current) return;
+      if (!window.confirm(`确定从书中删除 ${basename(target)}？\n引用了这个资源的页面可能显示空白。`)) return;
+      try {
+        current.removeEntry(target);
+        setPreview((value) => (value === target ? null : value));
+        if (target === pathRef.current) {
+          const first = current.chapters[0];
+          if (first) setPath(first.path);
+        }
+        setDirty(true);
+        setRev((r) => r + 1);
+        notify(`已删除 ${basename(target)}`);
+      } catch (err) {
+        notify((err as Error).message, 'error');
+      }
+    },
+    [notify],
+  );
+
+  const handleSetCover = useCallback(
+    async (file: File) => {
+      const current = bookRef.current;
+      if (!current) return;
+      setBusy('正在写入封面…');
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        current.setCoverImage(file.name, bytes);
+        setDirty(true);
+        setRev((r) => r + 1);
+        notify('封面已更新');
+      } catch (err) {
+        notify(`封面写入失败：${(err as Error).message}`, 'error');
+      } finally {
+        setBusy(null);
+      }
+    },
+    [notify],
+  );
 
   const handleSyncToc = useCallback(() => {
     const current = bookRef.current;
@@ -289,7 +390,8 @@ export default function App() {
         void handleOpen();
       } else if (key === 's') {
         event.preventDefault();
-        void handleExport();
+        if (event.shiftKey) handleSaveAs();
+        else handleSave();
       } else if (key === 'n') {
         event.preventDefault();
         handleNew();
@@ -303,7 +405,21 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [handleOpen, handleExport, handleNew, switchMode]);
+  }, [handleOpen, handleSave, handleSaveAs, handleNew, switchMode]);
+
+  /* 把未保存状态同步给桌面端，关闭窗口时 Go 侧会据此拦截 */
+  useEffect(() => {
+    setDirtyState(dirty);
+  }, [dirty]);
+
+  /* 桌面端点了关闭且存在未保存改动：这里弹确认，确认后才真正退出 */
+  useEffect(() => {
+    onDesktopCloseRequest(() => {
+      if (window.confirm('有未保存的修改，确定要关闭吗？\n选择「取消」可以回到编辑器继续修改。')) {
+        quitApp();
+      }
+    });
+  }, []);
 
   /* 拖拽打开 */
   useEffect(() => {
@@ -334,6 +450,7 @@ export default function App() {
   }, [openFrom]);
 
   const currentChapter = book && isHtmlPath(path) ? book.chapterTitle(path) : '';
+  const totalWords = useMemo(() => (book ? book.wordCount() : 0), [book, rev]);
 
   return (
     <div className="app">
@@ -345,7 +462,8 @@ export default function App() {
         onMode={switchMode}
         onOpen={() => void handleOpen()}
         onNew={handleNew}
-        onExport={() => void handleExport()}
+        onSave={() => void handleSave()}
+        onSaveAs={() => void handleSaveAs()}
         onToggleSidebar={() => setDrawer((v) => !v)}
       />
 
@@ -365,6 +483,10 @@ export default function App() {
               onAddChapter={handleAddChapter}
               onDeleteChapter={handleDeleteChapter}
               onMoveChapter={handleMoveChapter}
+              onReorderChapter={handleReorderChapter}
+              onRenameChapter={handleRenameChapter}
+              onDeleteEntry={handleDeleteEntry}
+              onSetCover={handleSetCover}
               onSyncToc={handleSyncToc}
               onApplyMeta={handleApplyMeta}
               onTocChange={handleTocChange}
@@ -377,6 +499,13 @@ export default function App() {
         <main className="main">
           {!book ? (
             <EmptyState onOpen={() => void handleOpen()} onNew={handleNew} />
+          ) : preview ? (
+            <AssetPreview
+              book={book}
+              path={preview}
+              onDelete={handleDeleteEntry}
+              onBack={() => setPreview(null)}
+            />
           ) : mode === 'quick' ? (
             <QuickEditor
               book={book}
@@ -385,7 +514,7 @@ export default function App() {
               docKey={`${bookSeq}:${path}#${fragment ?? ''}`}
               onChange={markDirty}
               onNavigate={selectFile}
-              onSave={() => void handleExport()}
+              onSave={() => void handleSave()}
             />
           ) : (
             <ProEditor
@@ -401,10 +530,10 @@ export default function App() {
             <footer className="statusbar">
               <span className="status-item">
                 <Icon name="book" size={12} />
-                {book.chapters.length} 章
+                {book.chapters.length} 章 · {totalWords.toLocaleString()} 字
               </span>
               {currentChapter && <span className="status-item">{currentChapter}</span>}
-              <span className="status-item mono ellipsis">{path}</span>
+              <span className="status-item mono ellipsis">{preview ?? path}</span>
               <span className="spacer" />
               <span className="status-item">{mode === 'quick' ? '快速模式 · 直接改文字' : '专业模式 · 直接改代码'}</span>
               {dirty && <span className="status-item warn">未保存</span>}
@@ -476,7 +605,7 @@ function EmptyState({ onOpen, onNew }: { onOpen: () => void; onNew: () => void }
           </div>
         </div>
 
-        {isDesktop() && <p className="empty-tip">快捷键：Ctrl+O 打开 · Ctrl+S 导出 · Ctrl+1/2 切换模式</p>}
+        {isDesktop() && <p className="empty-tip">快捷键：Ctrl+O 打开 · Ctrl+S 保存 · Ctrl+Shift+S 另存为 · Ctrl+1/2 切换模式</p>}
       </div>
     </div>
   );

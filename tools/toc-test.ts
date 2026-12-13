@@ -99,6 +99,62 @@ export async function run(): Promise<void> {
   check(finalToc[0].children.length === 2, '层级保持');
   check(bytes[30] === 'm'.charCodeAt(0), 'mimetype 仍是第一个条目');
 
+  console.log('\n[7] 新建空白书的结构完整性');
+  const fresh = EpubBook.createEmpty('测试之书', '某作者');
+  check(fresh.chapters.length === 1, `只有 1 个可读章节（实际 ${fresh.chapters.length}）`);
+  check(fresh.navPath === 'OEBPS/nav.xhtml', `navPath = ${fresh.navPath}`);
+  check(fresh.ncxPath === 'OEBPS/toc.ncx', `ncxPath = ${fresh.ncxPath}`);
+  check(fresh.meta.title === '测试之书', '书名写入 OPF');
+  check(fresh.meta.creators.includes('某作者'), '作者写入 OPF');
+  check(!!fresh.meta.date, `出版日期已写（${fresh.meta.date}）`);
+  const opfText = fresh.text(fresh.opfPath);
+  check(opfText.includes('cover-image'), 'manifest 标记了 cover-image');
+  check(opfText.includes('<guide>'), '包含 EPUB2 guide');
+  check(opfText.includes('toc="ncx"'), 'spine 关联了 NCX');
+  check(!!fresh.meta.coverPath && fresh.text(fresh.meta.coverPath).includes('<svg'), '生成了 SVG 封面');
+  check(fresh.text('OEBPS/nav.xhtml').includes('epub:type="landmarks"'), 'nav 含 landmarks');
+  check(fresh.text('OEBPS/toc.ncx').includes('<navMap>'), 'NCX 含 navMap');
+  check(fresh.text('OEBPS/Text/cover.xhtml').includes('class="cover"'), '有封面页');
+  check(fresh.chapters.length === 1 && fresh.spine.length === 1, '封面页不在阅读顺序里');
+
+  console.log('\n[8] 上传封面 / 删除资源');
+  fresh.setCoverImage('cover.png', new Uint8Array([137, 80, 78, 71]));
+  check(!!fresh.meta.coverPath && fresh.meta.coverPath.endsWith('cover.png'), `封面换成 ${fresh.meta.coverPath}`);
+  check(fresh.text(fresh.opfPath).includes('media-type="image/png"'), 'PNG 已登记进 manifest');
+  check(fresh.manifest.some((m) => m.path.endsWith('cover.png')), '封面条目可被解析');
+  fresh.removeEntry('OEBPS/Images/cover.svg');
+  check(!fresh.entries.has('OEBPS/Images/cover.svg'), '原 SVG 已从书里移除');
+  check(!fresh.manifest.some((m) => m.path.endsWith('cover.svg')), 'manifest 同步移除了旧封面');
+
+  console.log('\n[9] 章节新增 / 重命名 / 拖拽排序 / 删除同步目录');
+  const second = fresh.addChapter('第二章');
+  check(fresh.chapters.length === 2, `新增后 2 章（实际 ${fresh.chapters.length}）`);
+  check(readToc(fresh).some((node) => node.path === second), '新章节自动进入目录');
+  const renamed = fresh.renameChapterFile(second, 'chapter-two');
+  check(renamed.endsWith('chapter-two.xhtml'), `重命名结果 = ${renamed}`);
+  check(fresh.entries.has(renamed) && !fresh.entries.has(second), '文件条目已改名');
+  check(fresh.spine.includes(renamed), 'spine 指向新文件名');
+  check(readToc(fresh).some((node) => node.path === renamed), '目录引用已同步到新文件名');
+  check(!fresh.text(fresh.opfPath).includes('chapter-2.xhtml'), 'OPF 中旧 href 已替换');
+  fresh.moveChapterTo(renamed, 0);
+  check(fresh.spine[0] === renamed, '拖拽后章节排到第一位');
+  const keep = fresh.chapters[1].path;
+  fresh.removeChapter(renamed);
+  check(fresh.chapters.length === 1 && fresh.chapters[0].path === keep, '删除章节后保留另一章');
+  check(!readToc(fresh).some((node) => node.path === renamed), '删除章节后目录条目已清理');
+
+  console.log('\n[10] 元数据扩展与导出往返');
+  fresh.updateMeta({ publisher: '测试出版社', date: '2026-01-02', subjects: ['小说', '测试'] });
+  check(fresh.meta.publisher === '测试出版社', '出版方写入');
+  check(fresh.meta.date === '2026-01-02', `日期写入（${fresh.meta.date}）`);
+  check(fresh.meta.subjects.length === 2, `主题 2 个（实际 ${fresh.meta.subjects.length}）`);
+  const freshBytes = await fresh.toBytes();
+  const freshReopened = await EpubBook.open(freshBytes, 'fresh.epub');
+  check(freshReopened.chapters.length === 1, '导出再打开章节数不变');
+  check(freshReopened.ncxPath === 'OEBPS/toc.ncx', '导出后 NCX 仍可解析');
+  check(freshReopened.meta.subjects.join(',') === '小说,测试', '导出后主题保持一致');
+  check(freshBytes[30] === 'm'.charCodeAt(0), '新书 mimetype 仍是第一个条目');
+
   console.log(failures === 0 ? '\n全部通过 ✓\n' : `\n有 ${failures} 项失败 ✗\n`);
   if (failures > 0) process.exitCode = 1;
 }
