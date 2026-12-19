@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend (typecheck + build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+
+  go:
+    name: Go (vet + test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install Wails Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+      # main.go 用 //go:embed all:dist 嵌入前端产物，dist/ 被 .gitignore 忽略，
+      # 全新 checkout 没有 dist 会让 vet/test 编译失败；放一个占位文件即可，
+      # vet/test 不依赖真实前端产物。
+      - name: Create placeholder dist for go:embed
+        run: |
+          mkdir -p dist
+          touch dist/.gitkeep
+      - run: go vet -tags webkit2_41 ./...
+      - run: go test -tags webkit2_41 ./...
