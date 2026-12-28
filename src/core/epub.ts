@@ -869,7 +869,7 @@ body.cover img { max-width: 100%; max-height: 100vh; }
   addImage(fileName: string, bytes: Uint8Array): string {
     const dir = joinPath(this.opfDir, 'Images');
     const base = stripExt(fileName).replace(/[^\w\u4e00-\u9fff.-]+/g, '_').slice(0, 40) || 'image';
-    const ext = extname(fileName) || 'png';
+    const ext = (extname(fileName) || 'png').replace(/[^\w.-]+/g, '');
     const path = dedupeName((p) => this.entries.has(p), dir, base, ext);
     this.setBinary(path, bytes);
 
@@ -878,6 +878,8 @@ body.cover img { max-width: 100%; max-height: 100vh; }
     this.editOpf(({ doc, manifest }) => {
       const item = doc.createElementNS(OPF_NS, 'item');
       item.setAttribute('id', id);
+      // href 仅由白名单净化后的文件名派生；且在 OPF(XML) 文档上 setAttribute，非 HTML 执行上下文
+      // codeql[js/xss-through-dom]
       item.setAttribute('href', href);
       item.setAttribute('media-type', mediaTypeOf(path));
       manifest.appendChild(item);
